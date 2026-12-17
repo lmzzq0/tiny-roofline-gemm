@@ -1,13 +1,48 @@
 #include <iostream>
+#include <iomanip>
+#include <string>
 #include <vector>
 #include <random>
 #include <chrono>
 #include <cmath>
 #include "gemm_kernels.hpp"
 
+template <typename Func>
+void run_bench(const char* name, Func fn, std::vector<float>& C,
+	const std::vector<float>& ref, double flops, int runs) {
+	// 1. 预热 1 次
+	fn();
+
+	// 2. 误差校验（ref 为空时跳过，用于 V0 基准）
+	float max_err = 0.0f;
+	if (!ref.empty()) {
+		for (size_t idx = 0; idx < C.size(); ++idx) {
+			float err = std::fabs(C[idx] - ref[idx]);
+			if (err > max_err) max_err = err;
+		}
+	}
+
+	// 3. 正式计时取平均
+	auto t0 = std::chrono::high_resolution_clock::now();
+	for (int r = 0; r < runs; ++r) {
+		fn();
+	}
+	auto t1 = std::chrono::high_resolution_clock::now();
+
+	double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / runs;
+	double gflops = (flops / 1e9) / (ms / 1e3);
+
+	std::cout << std::left << std::setw(18) << name
+		<< " | Time: " << std::right << std::setw(8) << std::fixed << std::setprecision(2) << ms << " ms"
+		<< " | Perf: " << std::setw(6) << std::setprecision(2) << gflops << " GFLOP/s"
+		<< " | MaxErr: " << std::scientific << std::setprecision(2) << max_err
+		<< std::defaultfloat << "\n";
+}
+
 int main() {
 	//定义尺寸并开内存
 	const int M = 1280, K = 11121, N = 32;
+	const double flops = 2.0 * M * N * K;
 	std::vector<float> A(M * K), B(K * N), C(M * N, 0.0f);
 	
 	std::mt19937 rng(42);
@@ -21,48 +56,23 @@ int main() {
 		x = dist(rng);
 	}
 
-	//预热1次，为了让 CPU 睿频起来、冷缓存热身，避免第一次测不准
-	gemm_v0_naive_ijk(A.data(), B.data(), C.data(), M, K, N);
-
-	//正式计时（跑runs=3次取平均）
-	int runs = 3;
-	auto t0 = std::chrono::high_resolution_clock::now();
-	for (int i = 0; i < runs; i++) {
+	std::vector<float> empty_ref;
+	run_bench("V0_naive_ijk", [&]() {
 		gemm_v0_naive_ijk(A.data(), B.data(), C.data(), M, K, N);
-	}
-	auto t1 = std::chrono::high_resolution_clock::now();
-	double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / runs;
+		}, C, empty_ref, flops, 3);
 
-	//计算GFLOP/s并打印
-	double flops = 2.0 * M * K * N;
-	double gflops = (flops / 1e9) / (ms / 1e3);
-	std::cout << "Time: " << ms << " ms | Perf: " << gflops << " GFLOP/s" << std::endl;
+	std::vector<float> ref = C;  // 保存 V0 结果为校验基准
 
-	std::vector<float> ref = C;
-
-	// 1. 预热 1 次
-	gemm_v1_reorder_ikj(A.data(), B.data(), C.data(), M, K, N);
-
-	// 2. 算最大误差（此时 C 里刚好是 V1 跑完 1 次的结果）
-	float max_err = 0.0f;
-	for (int idx = 0; idx < M * N - 1; idx++) {
-		float err = std::fabs(C[idx] - ref[idx]);
-		if (err > max_err) max_err = err;
-	}
-
-	// 3. 正式计时（跑 5 次取平均）
-	int runs_v1 = 5;
-	auto t2 = std::chrono::high_resolution_clock::now();
-	for (int r = 0; r < runs_v1; ++r) {
+	run_bench("V1_reorder_ikj", [&]() {
 		gemm_v1_reorder_ikj(A.data(), B.data(), C.data(), M, K, N);
-	}
-	auto t3 = std::chrono::high_resolution_clock::now();
+		}, C, ref, flops, 5);
 
-	double ms_v1 = std::chrono::duration<double, std::milli>(t3 - t2).count() / runs_v1;
-	double gflops_v1 = (flops / 1e9) / (ms_v1 / 1e3);
+	for (int tile_k : {64, 128, 256, 512, 1024}) {
+		std::string tag = "V2_tiling_K" + std::to_string(tile_k);
+		run_bench(tag.c_str(), [&]() {
+			gemm_v2_tiling(A.data(), B.data(), C.data(), M, K, N, tile_k);
+			}, C, ref, flops, 5);
+	}//v2反而变慢了，因为每切一个TILE_K块，就要读一次160kb的C，所以64最慢，1024最快（读的最少），但都比v1慢
 
-	// 4. 一起打印出来
-	std::cout << "V1_reorder_ikj | Time: " << ms_v1 << " ms"
-		<< " | Perf: " << gflops_v1 << " GFLOP/s"
-		<< " | MaxErr: " << max_err << std::endl;
+	return 0;
 }

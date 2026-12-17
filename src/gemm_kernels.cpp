@@ -1,4 +1,5 @@
 #include "gemm_kernels.hpp"	
+#include <algorithm>
 #include<cstring>
 
 void gemm_v0_naive_ijk(const float* A, const float* B, float* C, int M, int K, int N) {
@@ -36,6 +37,24 @@ void gemm_v1_reorder_ikj(const float* __restrict A,
             const float* __restrict b_row = B + k * N;
             for (int j = 0; j < N; ++j) {
                 c_row[j] += a_ik * b_row[j];
+            }
+        }
+    }
+}
+
+
+void gemm_v2_tiling(const float* __restrict A,const float* __restrict B,float* __restrict C,  int M, int K, int N, int TILE_K) {
+    std::memset(C, 0, sizeof(float) * M * N);
+    for (int k0 = 0; k0 < K; k0 += TILE_K) {
+        int k_end = std::min(k0 + TILE_K, K);
+        for (int i = 0; i < M; ++i) {
+            float* __restrict c_row = C + i * N;
+            for (int k = k0; k < k_end; ++k) {
+                float a_ik = A[i * K + k];
+                const float* __restrict b_row = B + k * N;
+                for (int j = 0; j < N; ++j) {
+                    c_row[j] += a_ik * b_row[j];
+                }
             }
         }
     }

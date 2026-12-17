@@ -7,6 +7,9 @@
 #include <cmath>
 #include "gemm_kernels.hpp"
 
+#include <omp.h>
+
+
 template <typename Func>
 void run_bench(const char* name, Func fn, std::vector<float>& C,
 	const std::vector<float>& ref, double flops, int runs) {
@@ -39,7 +42,14 @@ void run_bench(const char* name, Func fn, std::vector<float>& C,
 		<< std::defaultfloat << "\n";
 }
 
+
+
 int main() {
+#pragma omp parallel
+	{
+#pragma omp single
+		std::cout << "OpenMP threads = " << omp_get_num_threads() << "\n";
+	}
 	//定义尺寸并开内存
 	const int M = 1280, K = 11121, N = 32;
 	const double flops = 2.0 * M * N * K;
@@ -74,5 +84,9 @@ int main() {
 			}, C, ref, flops, 5);
 	}//v2反而变慢了，因为每切一个TILE_K块，就要读一次160kb的C，所以64最慢，1024最快（读的最少），但都比v1慢
 
+	run_bench("V3_openmp", [&]() {
+		gemm_v3_openmp(A.data(), B.data(), C.data(), M, K, N);
+		}, C, ref, flops, 5);//v4为32ms左右，比v1只快了10+ms，因为v1没开avx2时为191，六核，那么v4没开avx2为191/6差不多30+ms。v1开了avx2为40+刚好比v4慢10+ms
+	//MSVC 经典的 /openmp 实现会把 #pragma omp parallel for 里面的代码单独抽成一个线程函数，抽完之后 MSVC 编译器直接丢掉了自动 AVX2 向量化，导致你 6 个核全在用标量模式干活！
 	return 0;
 }

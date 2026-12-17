@@ -59,3 +59,22 @@ void gemm_v2_tiling(const float* __restrict A,const float* __restrict B,float* _
         }
     }
 }
+
+void gemm_v3_openmp(const float* __restrict A,
+    const float* __restrict B,
+    float* __restrict C,
+    int M, int K, int N)
+{
+    std::memset(C, 0, sizeof(float) * M * N);
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < M; ++i) {
+        float* __restrict c_row = C + i * N;
+        for (int k = 0; k < K; ++k) {
+            float a_ik = A[i * K + k];
+            const float* __restrict b_row = B + k * N;
+            for (int j = 0; j < N; ++j) {
+                c_row[j] += a_ik * b_row[j];
+            }
+        }
+    }
+}

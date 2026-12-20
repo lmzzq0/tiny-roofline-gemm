@@ -13,3 +13,8 @@ void gemm_v3_openmp(const float* __restrict A,
     const float* __restrict B,
     float* __restrict C,
     int M, int K, int N);
+
+void gemm_v4_avx2_openmp(const float* __restrict A,
+    const float* __restrict B,
+    float* __restrict C,
+    int M, int K, int N);

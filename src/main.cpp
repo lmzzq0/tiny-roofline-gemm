@@ -87,6 +87,16 @@ int main() {
 	run_bench("V3_openmp", [&]() {
 		gemm_v3_openmp(A.data(), B.data(), C.data(), M, K, N);
 		}, C, ref, flops, 5);//v4为32ms左右，比v1只快了10+ms，因为v1没开avx2时为191，六核，那么v4没开avx2为191/6差不多30+ms。v1开了avx2为40+刚好比v4慢10+ms
-	//MSVC 经典的 /openmp 实现会把 #pragma omp parallel for 里面的代码单独抽成一个线程函数，抽完之后 MSVC 编译器直接丢掉了自动 AVX2 向量化，导致你 6 个核全在用标量模式干活！
+	//MSVC 经典的 /openmp 实现会把 #pragma omp parallel for 里面的代码单独抽成一个线程函数，抽完之后 MSVC 编译器直接丢掉了自动 AVX2 向量化，导致你 6 个核全在用标量模式干活
+
+	run_bench("V4_avx2_openmp", [&]() {
+		gemm_v4_avx2_openmp(A.data(), B.data(), C.data(), M, K, N);
+		}, C, ref, flops, 10);
+/*
+1.拆多文件后，不加 __restrict 导致 Pointer Aliasing，MSVC 放弃自动向量化（191 ms → 45 ms）。
+2.B 仅 1.42 MB 已装进 8MB L3，盲目做 K 维 Tiling 反而因反复读写 C 略微变慢。
+3.MSVC /openmp 抽取线程函数时会丢失自动向量化，导致 12 线程标量（~32 ms）只比单核 AVX2 快一点；
+手写 AVX2 FMA + 4 寄存器累加器锁死 C 后直接打穿天花板，降到 5 ms！
+*/
 	return 0;
 }

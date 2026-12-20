@@ -1,6 +1,7 @@
 #include "gemm_kernels.hpp"	
 #include <algorithm>
 #include<cstring>
+#include <immintrin.h>
 
 void gemm_v0_naive_ijk(const float* A, const float* B, float* C, int M, int K, int N) {
 	for (int i = 0; i < M; i++) {
@@ -78,3 +79,49 @@ void gemm_v3_openmp(const float* __restrict A,
         }
     }
 }
+
+void gemm_v4_avx2_openmp(const float* __restrict A,
+    const float* __restrict B,
+    float* __restrict C,
+    int M, int K, int N) {
+    // 专门针对 N == 32（4 个 AVX2 寄存器刚好装满整行）做寄存器级展开
+    if (N != 32) {
+        gemm_v3_openmp(A, B, C, M, K, N);
+        return;
+    }
+
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < M; ++i) {
+        const float* __restrict a_row = A + i * K;
+        float* __restrict c_row = C + i * N;
+
+        // 4 个 256-bit 硬件寄存器，锁住整行 C[i, 0..31]，k 循环期间零写回内存
+        __m256 c0 = _mm256_setzero_ps();
+        __m256 c1 = _mm256_setzero_ps();
+        __m256 c2 = _mm256_setzero_ps();
+        __m256 c3 = _mm256_setzero_ps();
+
+        for (int k = 0; k < K; ++k) {
+            __m256 va = _mm256_set1_ps(a_row[k]);
+            const float* __restrict b_row = B + k * 32;
+
+            c0 = _mm256_fmadd_ps(va, _mm256_loadu_ps(b_row + 0), c0);
+            c1 = _mm256_fmadd_ps(va, _mm256_loadu_ps(b_row + 8), c1);
+            c2 = _mm256_fmadd_ps(va, _mm256_loadu_ps(b_row + 16), c2);
+            c3 = _mm256_fmadd_ps(va, _mm256_loadu_ps(b_row + 24), c3);
+        }
+
+        // 整行 k=0..11120 算完后，一次性写回内存（连 memset 都省了）
+        _mm256_storeu_ps(c_row + 0, c0);
+        _mm256_storeu_ps(c_row + 8, c1);
+        _mm256_storeu_ps(c_row + 16, c2);
+        _mm256_storeu_ps(c_row + 24, c3);
+    }
+}
+/*
+_mm256_setzero_ps()：把 8 个 float 全清零
+_mm256_set1_ps(a_ik)：把 1 个标量 a_ik 复制广播成 8 份 [a, a, a, a, a, a, a, a]
+_mm256_loadu_ps(ptr)：从 ptr 连续加载 8 个 float 进寄存器
+_mm256_fmadd_ps(va, vb, vc)：一条指令算 va * vb + vc（8 路乘加融合）
+_mm256_storeu_ps(ptr, vc)：把寄存器里的 8 个 float 写回内存 ptr
+*/
